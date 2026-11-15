@@ -28,25 +28,6 @@ window.addEventListener('DOMContentLoaded', () => {
     overlay.addEventListener('click', closeMenu);
     menu.querySelectorAll('a').forEach(a => a.addEventListener('click', closeMenu));
 
-    // BOTÃO CV — feedback visual ao baixar (o download em si é nativo via atributo download)
-    const btnCv = document.getElementById('btnCv');
-    if (btnCv) {
-        const cvLabel = btnCv.querySelector('.cv-label');
-        let cvTimer;
-        btnCv.addEventListener('click', () => {
-            clearTimeout(cvTimer);
-            cvLabel.textContent = 'baixando…';
-            cvTimer = setTimeout(() => {
-                btnCv.classList.add('is-done');
-                cvLabel.textContent = 'baixado ✓';
-                cvTimer = setTimeout(() => {
-                    btnCv.classList.remove('is-done');
-                    cvLabel.textContent = cvLabel.dataset.default;
-                }, 2600);
-            }, 900);
-        });
-    }
-
     // ═══ EXTRAS: projetos em lista, métricas, GitHub, tema, atalhos ═══
     const root$ = document.documentElement;
     const jump = sel => { const el = document.querySelector(sel); if (el) el.scrollIntoView({ behavior: 'smooth' }); };
@@ -248,6 +229,223 @@ window.addEventListener('DOMContentLoaded', () => {
         openProject(a.dataset.project);
     });
 
+    // ═══ VISUALIZADOR DE CV ═══
+    // <dialog> + pdf.js carregado só no primeiro uso (pré-aquecido no hover/toque).
+    // Se o navegador não tiver <dialog>, os links [data-cv-open] seguem o href e abrem o PDF em nova aba.
+    (function initCvViewer() {
+        const cvm = document.getElementById('cvModal');
+        if (!cvm || typeof cvm.showModal !== 'function') return;
+
+        const SRC   = cvm.dataset.src;
+        // versão fixa; build "legacy" roda em Safari/iOS mais antigos. Para hospedar você mesmo, copie
+        // pdf.min.mjs e pdf.worker.min.mjs dessa pasta do pacote pdfjs-dist e aponte PDFJS para a sua pasta.
+        const PDFJS = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@5.4.296/legacy/build/';
+        const ZOOMS = [1, 1.4, 1.9, 2.6];
+        const MAX_PX = 14e6; // teto de pixels por canvas (limite de memória no iOS)
+
+        const $ = id => document.getElementById(id);
+        const body = $('cvBody'), pages = $('cvPages'), state = $('cvState'), stateMsg = $('cvStateMsg');
+        const retry = $('cvRetry'), pageLbl = $('cvPage'), zIn = $('cvZoomIn'), zOut = $('cvZoomOut');
+        const dl = $('cvDownload'), dlLabel = dl.querySelector('.cvm-dl-label');
+
+        let libP = null, docP = null;           // promessas em cache (pdf.js e documento)
+        let sheets = [], tasks = [];
+        let zoom = 0, runId = 0, paintedKey = null;
+        let last = null, closeTimer = 0, resizeTimer = 0, dlTimer = 0, raf = 0, downOnBackdrop = false;
+
+        const loadLib = () => libP || (libP = import(PDFJS + 'pdf.min.mjs').then(m => {
+            m.GlobalWorkerOptions.workerSrc = PDFJS + 'pdf.worker.min.mjs';
+            return m;
+        }).catch(err => { libP = null; throw err; }));
+
+        const loadDoc = () => docP || (docP = loadLib()
+            .then(m => m.getDocument({ url: SRC, isEvalSupported: false }).promise)
+            .catch(err => { docP = null; throw err; }));
+
+        const setState = (mode, msg) => {
+            state.hidden = !mode;
+            state.dataset.mode = mode || '';
+            retry.hidden = mode !== 'error';
+            if (msg) stateMsg.textContent = msg;
+        };
+
+        const cancelTasks = () => {
+            tasks.forEach(t => { try { t.cancel(); } catch (e) {} });
+            tasks = [];
+        };
+
+        // cria um canvas por página já com a proporção certa (layout estável antes de desenhar)
+        async function buildSheets(pdf) {
+            pages.replaceChildren();
+            sheets = [];
+            for (let n = 1; n <= pdf.numPages; n++) {
+                const page = await pdf.getPage(n);
+                const vp = page.getViewport({ scale: 1 });
+                const c = document.createElement('canvas');
+                c.className = 'cvm-sheet';
+                c.style.aspectRatio = vp.width + ' / ' + vp.height;
+                c.setAttribute('role', 'img');
+                c.setAttribute('aria-label', 'Currículo, página ' + n + ' de ' + pdf.numPages);
+                pages.appendChild(c);
+                sheets.push({ page, vp, c });
+            }
+        }
+
+        async function paint(id) {
+            const dpr = Math.min(window.devicePixelRatio || 1, 2);
+            for (const s of sheets) {
+                if (id !== runId) return false;
+                const cssW = s.c.clientWidth || body.clientWidth;
+                let k = (cssW / s.vp.width) * dpr;
+                const px = s.vp.width * s.vp.height * k * k;
+                if (px > MAX_PX) k *= Math.sqrt(MAX_PX / px);
+                const vp = s.page.getViewport({ scale: k });
+                s.c.width = Math.floor(vp.width);
+                s.c.height = Math.floor(vp.height);
+                const task = s.page.render({ canvas: s.c, viewport: vp });
+                tasks.push(task);
+                try { await task.promise; }
+                catch (e) { if (e && e.name === 'RenderingCancelledException') return false; throw e; }
+            }
+            return true;
+        }
+
+        const keyNow = () => Math.round(body.clientWidth) + '|' + zoom + '|' + (window.devicePixelRatio || 1);
+
+        async function render(rebuild) {
+            const key = keyNow();
+            if (!rebuild && sheets.length && key === paintedKey) return;
+            const id = ++runId;
+            cancelTasks();
+            paintedKey = null;
+            try {
+                if (rebuild || !sheets.length) {
+                    setState('loading', 'carregando currículo…');
+                    const pdf = await loadDoc();
+                    if (id !== runId) return;
+                    await buildSheets(pdf);
+                    if (id !== runId) return;
+                    setState(null);
+                    updatePage();
+                }
+                if (await paint(id)) paintedKey = key;
+            } catch (err) {
+                if (id !== runId) return;
+                console.warn('[cv] pré-visualização indisponível:', err);
+                setState('error', 'Não consegui exibir o currículo aqui. Você ainda pode abrir em nova aba ou baixar o PDF.');
+            }
+        }
+
+        // "1 / 2" no cabeçalho (só aparece com mais de uma página)
+        function updatePage() {
+            raf = 0;
+            if (sheets.length < 2) { pageLbl.textContent = 'PDF'; return; }
+            const mid = body.getBoundingClientRect().top + body.clientHeight / 2;
+            let cur = 0;
+            sheets.forEach((s, i) => { if (s.c.getBoundingClientRect().top <= mid) cur = i; });
+            pageLbl.textContent = 'página ' + (cur + 1) + ' / ' + sheets.length;
+        }
+        body.addEventListener('scroll', () => { if (!raf) raf = requestAnimationFrame(updatePage); }, { passive: true });
+
+        // zoom mantendo o ponto central da leitura no lugar
+        function applyZoom(n) {
+            zoom = n;
+            pages.style.setProperty('--z', ZOOMS[zoom]);
+            zOut.disabled = zoom === 0;
+            zIn.disabled = zoom === ZOOMS.length - 1;
+        }
+        function setZoom(i) {
+            const n = Math.max(0, Math.min(ZOOMS.length - 1, i));
+            if (n === zoom) return;
+            const cx = (body.scrollLeft + body.clientWidth / 2) / (body.scrollWidth || 1);
+            const cy = (body.scrollTop + body.clientHeight / 2) / (body.scrollHeight || 1);
+            applyZoom(n);
+            body.scrollLeft = cx * body.scrollWidth - body.clientWidth / 2;
+            body.scrollTop  = cy * body.scrollHeight - body.clientHeight / 2;
+            if (sheets.length) render();
+        }
+        zIn.addEventListener('click', () => setZoom(zoom + 1));
+        zOut.addEventListener('click', () => setZoom(zoom - 1));
+        cvm.addEventListener('keydown', e => {
+            if (e.metaKey || e.ctrlKey || e.altKey) return;
+            if (e.key === '+' || e.key === '=') { e.preventDefault(); setZoom(zoom + 1); }
+            else if (e.key === '-') { e.preventDefault(); setZoom(zoom - 1); }
+            else if (e.key === '0') { e.preventDefault(); setZoom(0); }
+        });
+
+        retry.addEventListener('click', () => render(true));
+
+        // refaz o desenho se a largura mudar (rotação, resize); alturas diferentes não contam
+        new ResizeObserver(() => {
+            if (!cvm.open || !sheets.length) return;
+            clearTimeout(resizeTimer);
+            resizeTimer = setTimeout(() => { if (cvm.open) render(); }, 160);
+        }).observe(body);
+
+        function open(trigger) {
+            if (window.__closeProject) window.__closeProject();
+            clearTimeout(closeTimer);
+            cvm.classList.remove('is-closing');
+            last = trigger || document.activeElement;
+            if (!cvm.open) cvm.showModal();
+            root$.classList.add('cv-lock');
+            body.scrollTop = 0; body.scrollLeft = 0;
+            applyZoom(0);                                // sempre abre "ajustado à largura"
+            body.focus({ preventScroll: true });         // setas/PgDn já rolam o documento
+            render();
+        }
+
+        function close(now) {
+            if (!cvm.open) return;
+            clearTimeout(closeTimer);
+            if (now) { cvm.classList.remove('is-closing'); cvm.close(); return; }
+            if (cvm.classList.contains('is-closing')) return;
+            cvm.classList.add('is-closing');
+            closeTimer = setTimeout(() => { cvm.classList.remove('is-closing'); cvm.close(); }, 200);
+        }
+        window.__openCv = () => open();
+        window.__closeCv = () => close(true);
+
+        cvm.addEventListener('close', () => {
+            root$.classList.remove('cv-lock');
+            runId++; cancelTasks();                      // desenho interrompido (paintedKey segue null) refaz na próxima abertura
+            if (last && typeof last.focus === 'function') last.focus({ preventScroll: true });
+        });
+        cvm.addEventListener('cancel', e => { e.preventDefault(); close(); }); // Esc com animação
+        cvm.addEventListener('pointerdown', e => { downOnBackdrop = e.target === cvm; });
+        cvm.addEventListener('click', e => {
+            if (e.target.closest('[data-cv-close]') || (e.target === cvm && downOnBackdrop)) close();
+        });
+
+        // feedback do botão de baixar (o download em si é nativo via atributo download)
+        dl.addEventListener('click', () => {
+            clearTimeout(dlTimer);
+            dlLabel.textContent = 'baixando…';
+            dlTimer = setTimeout(() => {
+                dlLabel.textContent = 'baixado ✓';
+                dlTimer = setTimeout(() => { dlLabel.textContent = 'baixar PDF'; }, 2600);
+            }, 900);
+        });
+
+        // qualquer [data-cv-open] abre o visualizador; ctrl/cmd/shift/botão do meio seguem o link normal
+        document.addEventListener('click', e => {
+            if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+            const a = e.target.closest('[data-cv-open]');
+            if (!a) return;
+            e.preventDefault();
+            open(a);
+        });
+
+        // pré-aquece pdf.js + PDF na primeira intenção (hover, toque, foco) para abrir já pronto
+        let warm = false;
+        const prewarm = e => {
+            if (warm || !e.target.closest || !e.target.closest('[data-cv-open]')) return;
+            warm = true;
+            loadDoc().catch(() => { warm = false; });
+        };
+        ['pointerover', 'touchstart', 'focusin'].forEach(t => document.addEventListener(t, prewarm, { passive: true }));
+    })();
+
     // Este site em números (Performance API)
     const stat = k => document.querySelector('[data-stat="' + k + '"]');
     if (stat('size')) {
@@ -327,7 +525,7 @@ window.addEventListener('DOMContentLoaded', () => {
     let gAt = 0;
     const gMap = { p: '#projetos', r: '#processo', s: '#about', f: '#faq', d: '#testimonials', o: '#budget-section', n: '#siteStats' };
     document.addEventListener('keydown', e => {
-        if (e.metaKey || e.ctrlKey || e.altKey || (e.target.closest && e.target.closest('input,textarea,select,[contenteditable],.cmdk,.pm'))) return;
+        if (e.metaKey || e.ctrlKey || e.altKey || (e.target.closest && e.target.closest('input,textarea,select,[contenteditable],.cmdk,.pm,.cvm'))) return;
         const k = e.key.toLowerCase();
         if (gAt && Date.now() - gAt < 900 && gMap[k]) { e.preventDefault(); jump(gMap[k]); gAt = 0; return; }
         gAt = k === 'g' ? Date.now() : 0;
@@ -389,7 +587,8 @@ window.addEventListener('DOMContentLoaded', () => {
             { g: 'navegar', icon: '#', label: 'Depoimentos', hint: 'clientes',       kw: 'avaliacoes feedback opiniao',             run: goTo('#testimonials') },
             { g: 'navegar', icon: '#', label: 'Orçamento',   hint: '4 perguntas',    kw: 'proposta preco cotacao contratar form',   run: goTo('#budget-section') },
 
-            { g: 'ações',   icon: '↓', label: 'Baixar CV',          hint: 'PDF',            kw: 'curriculo resume download pdf',     run: () => { const b = document.getElementById('btnCv'); if (b) b.click(); } },
+            { g: 'ações',   icon: '↗', label: 'Ver CV',             hint: 'visualizar',     kw: 'curriculo resume ver visualizar pdf abrir', run: () => { if (window.__openCv) window.__openCv(); else window.open('docs/Kaique-Lopes-CV.pdf', '_blank', 'noopener'); } },
+            { g: 'ações',   icon: '↓', label: 'Baixar CV',          hint: 'PDF',            kw: 'curriculo resume download baixar pdf',      run: () => { const a = document.createElement('a'); a.href = 'docs/Kaique-Lopes-CV.pdf'; a.download = 'Kaique-Lopes-CV.pdf'; document.body.appendChild(a); a.click(); a.remove(); } },
             { g: 'ações',   icon: '↗', label: 'Falar no WhatsApp',  hint: 'abre a conversa', kw: 'zap whats contato mensagem chat',   run: openUrl(WHATS) },
             { g: 'ações',   icon: '@', label: 'Enviar e-mail',      hint: 'abre o app',     kw: 'email mail contato gmail',          run: () => { window.location.href = 'mailto:' + EMAIL; } },
             { g: 'ações',   icon: '⎘', label: 'Copiar e-mail',      hint: 'copia',          kw: 'email mail copiar clipboard',       run: copyEmail },
@@ -505,6 +704,7 @@ window.addEventListener('DOMContentLoaded', () => {
         function openPalette() {
             if (isOpen()) return;
             if (window.__closeProject) window.__closeProject();
+            if (window.__closeCv) window.__closeCv();
             lastFocus = document.activeElement;
             closeMenu();                       // fecha o menu mobile, se estiver aberto
             input.value = '';
