@@ -1,104 +1,332 @@
-window.addEventListener('DOMContentLoaded', () => {
-    // HEADER SCROLL + BARRA DE PROGRESSO
-    const header = document.getElementById('header');
-    const scrollBar = document.getElementById('scrollProgress');
-    function onScroll() {
-        header.classList.toggle('scrolled', window.scrollY > 40);
-        const docHeight = document.documentElement.scrollHeight - window.innerHeight;
-        const pct = docHeight > 0 ? (window.scrollY / docHeight) * 100 : 0;
-        if (scrollBar) scrollBar.style.width = pct + '%';
-    }
-    window.addEventListener('scroll', onScroll, { passive: true });
-    onScroll();
+/* ═══════════════════════════════════════════════════════════
+   KAIQUE LOPES — site remoldado
+   Sem dependências (pdf.js só é carregado quando o currículo é aberto).
+═══════════════════════════════════════════════════════════ */
+(() => {
+    'use strict';
 
-    // HAMBURGER
-    const hamburger = document.getElementById('hamburger');
-    const menu = document.getElementById('menuMobile');
-    const overlay = document.getElementById('overlay');
-    function closeMenu() {
-        hamburger.classList.remove('open');
-        menu.classList.remove('active');
-        overlay.classList.remove('active');
+    const $  = (s, r = document) => r.querySelector(s);
+    const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+    const root = document.documentElement;
+    const clamp = (n, a = 0, b = 1) => Math.min(b, Math.max(a, n));
+    const smooth = t => t * t * (3 - 2 * t);
+    const norm = s => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+    const reduce = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const behavior = () => (reduce.matches ? 'auto' : 'smooth');
+
+    /* ───────── texto dividido em palavras (títulos animados) ───────── */
+    function splitWords(el) {
+        if (!el) return [];
+        const label = el.getAttribute('aria-label') || (() => {
+            const c = el.cloneNode(true);
+            c.querySelectorAll('br').forEach(b => b.replaceWith(' '));
+            return c.textContent.replace(/\s+/g, ' ').trim();
+        })();
+        el.setAttribute('aria-label', label);
+        let i = 0;
+        (function walk(node) {
+            [...node.childNodes].forEach(n => {
+                if (n.nodeType === 3) {
+                    const frag = document.createDocumentFragment();
+                    n.textContent.split(/(\s+)/).forEach(part => {
+                        if (!part) return;
+                        if (/^\s+$/.test(part)) { frag.appendChild(document.createTextNode(' ')); return; }
+                        const s = document.createElement('span');
+                        s.className = 'w';
+                        s.style.setProperty('--i', i++);
+                        s.setAttribute('aria-hidden', 'true');
+                        s.textContent = part;
+                        frag.appendChild(s);
+                    });
+                    n.replaceWith(frag);
+                } else if (n.nodeType === 1 && n.tagName !== 'BR') walk(n);
+            });
+        })(el);
+        return $$('.w', el);
     }
-    hamburger.addEventListener('click', () => {
-        hamburger.classList.toggle('open');
-        menu.classList.toggle('active');
-        overlay.classList.toggle('active');
+    function splitChars(el) {
+        if (!el) return;
+        const label = el.textContent.trim();
+        el.setAttribute('aria-label', label);
+        el.textContent = '';
+        [...label].forEach((ch, i) => {
+            const s = document.createElement('span');
+            s.className = 'ch'; s.style.setProperty('--i', i);
+            s.setAttribute('aria-hidden', 'true'); s.textContent = ch;
+            el.appendChild(s);
+        });
+    }
+    splitWords($('.hero-title'));
+    const pinWords = splitWords($('#pinText'));
+    // títulos de seção e e-mail entram palavra por palavra / letra por letra (pelo observador abaixo)
+    const heads = $$('.h-lg');
+    heads.forEach(h => { h.classList.remove('rv'); splitWords(h); });
+    const mail = $('.contact-mail');
+    if (mail) { mail.classList.remove('rv'); splitChars(mail); }
+
+    /* ───────── aparecer ao rolar ───────── */
+    const rvs = [...$$('.rv'), ...heads, ...(mail ? [mail] : [])];
+    if ('IntersectionObserver' in window) {
+        const io = new IntersectionObserver(es => es.forEach(e => {
+            if (e.isIntersecting) { e.target.classList.add('in'); io.unobserve(e.target); }
+        }), { threshold: 0.12, rootMargin: '0px 0px -5% 0px' });
+        rvs.forEach(el => io.observe(el));
+    } else rvs.forEach(el => el.classList.add('in'));
+
+    /* ───────── menu (celular) ───────── */
+    const nav = $('#nav'), burger = $('#burger'), menu = $('#menu');
+    $$('a', menu).forEach((a, i) => a.style.setProperty('--i', i));
+    function setMenu(open) {
+        burger.setAttribute('aria-expanded', String(open));
+        burger.setAttribute('aria-label', open ? 'Fechar menu' : 'Abrir menu');
+        menu.classList.toggle('open', open);
+        menu.setAttribute('aria-hidden', String(!open));
+        root.classList.toggle('lock', open);
+    }
+    burger.addEventListener('click', () => setMenu(burger.getAttribute('aria-expanded') !== 'true'));
+    menu.addEventListener('click', e => { if (e.target.closest('a')) setMenu(false); });
+    window.matchMedia('(min-width: 900px)').addEventListener('change', e => { if (e.matches) setMenu(false); });
+
+    /* ───────── dock: indicador que desliza + seção atual ───────── */
+    const dockLinks = $('#dockLinks'), dockPill = $('.dock-pill');
+    const dockItems = $$('a', dockLinks).map(a => ({ a, sec: $(a.getAttribute('href')) })).filter(x => x.sec);
+    let activeLink = null, hoverLink = null, pillShown = false;
+
+    function pillTo(a) {
+        if (!dockPill) return;
+        if (!a || dockLinks.offsetParent === null) { dockPill.style.opacity = '0'; pillShown = false; return; }
+        const wr = dockLinks.getBoundingClientRect(), r = a.getBoundingClientRect();
+        if (!pillShown) dockPill.style.transition = 'none';     // primeira aparição: nasce no lugar, sem deslizar do zero
+        dockPill.style.width = r.width + 'px';
+        dockPill.style.transform = 'translateX(' + (r.left - wr.left) + 'px)';
+        if (!pillShown) { void dockPill.offsetWidth; dockPill.style.transition = ''; }
+        dockPill.style.opacity = '1';
+        pillShown = true;
+    }
+    dockItems.forEach(({ a }) => {
+        a.addEventListener('pointerenter', () => { hoverLink = a; pillTo(a); });
+        a.addEventListener('focus', () => pillTo(a));
     });
-    overlay.addEventListener('click', closeMenu);
-    menu.querySelectorAll('a').forEach(a => a.addEventListener('click', closeMenu));
+    dockLinks.addEventListener('pointerleave', () => { hoverLink = null; pillTo(activeLink); });
+    dockLinks.addEventListener('focusout', () => { if (!hoverLink) pillTo(activeLink); });
 
-    // ═══ EXTRAS: projetos em lista, métricas, GitHub, tema, atalhos ═══
-    const root$ = document.documentElement;
-    const jump = sel => { const el = document.querySelector(sel); if (el) el.scrollIntoView({ behavior: 'smooth' }); };
-    const cards = [...document.querySelectorAll('.proj-card')].map(a => ({
-        href: a.href,
-        id: a.dataset.project,
-        n: a.querySelector('.pc-eyebrow span').textContent,
-        kind: a.querySelector('.pc-eyebrow').lastChild.textContent.trim(),
-        date: a.querySelector('.pc-date').textContent,
-        title: a.querySelector('.pc-title').textContent,
-        img: a.querySelector('.pc-img').getAttribute('src')
+    /* ───────── movimento guiado pela rolagem ───────── */
+    const pin = $('#home'), stage = $('#pinStage'), heroCopy = $('.hero-copy');
+    const steps = $$('.step'), procList = $('.proc-list'), procFill = $('#procFill'), procCount = $('#procCount');
+    const tiles = $$('.tile'), chapters = $$('.chapter');
+    const motionMQ = window.matchMedia('(prefers-reduced-motion: no-preference)');
+    const pinMQ    = window.matchMedia('(prefers-reduced-motion: no-preference) and (min-height: 621px)');
+    const stackMQ  = window.matchMedia('(prefers-reduced-motion: no-preference) and (min-width: 1000px) and (min-height: 800px)');
+    let curStep = -1;
+
+    function frameNav() {
+        nav.classList.toggle('is-scrolled', window.scrollY > 8);
+        const y = window.innerHeight * 0.4;
+        let cur = null;
+        for (const it of dockItems) {
+            const r = it.sec.getBoundingClientRect();
+            if (r.top <= y && r.bottom > y) { cur = it.a; break; }
+        }
+        if (cur !== activeLink) {
+            activeLink = cur;
+            dockItems.forEach(it => it.a.classList.toggle('on', it.a === cur));
+            if (!hoverLink) pillTo(cur);
+        }
+    }
+
+    // sequência fixa: o hero é só texto sobre preto; ao rolar, a foto sobe do rodapé até a tela inteira
+    // e a frase se acende palavra por palavra por cima dela
+    function framePin() {
+        if (!pin || !stage || !pinMQ.matches) return;
+        const total = pin.offsetHeight - stage.offsetHeight;
+        if (total <= 0) return;
+        const p = clamp(-pin.getBoundingClientRect().top / total);
+        const e = smooth(clamp(p / 0.4));
+        const k = clamp((p - 0.38) / 0.08);
+        const f = clamp((p - 0.46) / 0.44) * pinWords.length;
+        pin.style.setProperty('--e', e.toFixed(4));
+        pin.style.setProperty('--k', k.toFixed(3));
+        pinWords.forEach((w, i) => { w.style.opacity = (0.16 + 0.84 * clamp(f - i)).toFixed(3); });
+        heroCopy.style.visibility = e > 0.5 ? 'hidden' : '';
+    }
+    function resetPin() {
+        if (!pin) return;
+        pin.style.removeProperty('--e'); pin.style.removeProperty('--k');
+        pinWords.forEach(w => { w.style.opacity = ''; });
+        if (heroCopy) heroCopy.style.visibility = '';
+    }
+
+    // processo: destaca a etapa mais próxima do centro da tela
+    function frameProcess() {
+        if (!procList || !steps.length) return;
+        const lr = procList.getBoundingClientRect();
+        if (lr.bottom < 0 || lr.top > window.innerHeight) return;
+        const mid = window.innerHeight * 0.48;
+        let best = 0, bd = Infinity;
+        steps.forEach((s, i) => {
+            const r = s.getBoundingClientRect();
+            const d = Math.abs(r.top + r.height / 2 - mid);
+            if (d < bd) { bd = d; best = i; }
+        });
+        if (best === curStep) return;
+        curStep = best;
+        steps.forEach((s, i) => s.classList.toggle('on', i === best));
+        procCount.textContent = String(best + 1).padStart(2, '0') + ' / ' + String(steps.length).padStart(2, '0');
+        procFill.style.width = ((best + 1) / steps.length * 100) + '%';
+    }
+
+    // prints dos cartões: leve paralaxe conforme o cartão cruza a tela
+    function frameTiles() {
+        if (!motionMQ.matches) return;
+        const vh = window.innerHeight;
+        tiles.forEach(t => {
+            const r = t.getBoundingClientRect();
+            if (r.bottom < -120 || r.top > vh + 120) return;
+            t.style.setProperty('--py', (((r.top + r.height / 2 - vh / 2) / vh) * -34).toFixed(1));
+        });
+    }
+    // cartões da Casa OPOCA: o de baixo recua e escurece quando o próximo sobe por cima
+    function frameChapters() {
+        if (!stackMQ.matches) return;
+        const vh = window.innerHeight;
+        chapters.forEach((c, i) => {
+            const nx = chapters[i + 1];
+            if (!nx) return;
+            const t = clamp((vh * 0.95 - nx.getBoundingClientRect().top) / (vh * 0.75));
+            c.style.setProperty('--sc', (1 - t * 0.05).toFixed(4));
+            c.style.setProperty('--br', (1 - t * 0.32).toFixed(3));
+        });
+    }
+    const clearChapters = () => chapters.forEach(c => { c.style.removeProperty('--sc'); c.style.removeProperty('--br'); });
+
+    const projSec = $('#projetos'), chaptersWrap = $('.chapters');
+    const near = (el, m = 240) => {
+        if (!el) return false;
+        const r = el.getBoundingClientRect();
+        return r.bottom > -m && r.top < window.innerHeight + m;
+    };
+
+    let ticking = false;
+    const frame = () => {
+        ticking = false;
+        frameNav(); framePin(); frameProcess();
+        if (near(projSec)) frameTiles();
+        if (near(chaptersWrap)) frameChapters();
+    };
+    const onScroll = () => { if (!ticking) { ticking = true; requestAnimationFrame(frame); } };
+    const remeasure = () => { if (activeLink || hoverLink) pillTo(hoverLink || activeLink); onScroll(); };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    window.addEventListener('resize', remeasure);
+    window.addEventListener('load', remeasure);
+    if (document.fonts && document.fonts.ready) document.fonts.ready.then(remeasure);
+    pinMQ.addEventListener('change', () => { if (!pinMQ.matches) resetPin(); onScroll(); });
+    stackMQ.addEventListener('change', () => { if (!stackMQ.matches) clearChapters(); onScroll(); });
+    frame();
+
+    /* ───────── efeitos de ponteiro (só mouse, só com movimento permitido) ───────── */
+    const finePointer = window.matchMedia('(hover: hover) and (pointer: fine)');
+    if (finePointer.matches && motionMQ.matches) {
+        // luz suave que segue o cursor no hero
+        pin.addEventListener('pointermove', e => {
+            if (!pinMQ.matches) return;
+            const r = stage.getBoundingClientRect();
+            heroCopy.style.setProperty('--gx', (e.clientX - r.left) + 'px');
+            heroCopy.style.setProperty('--gy', (e.clientY - r.top) + 'px');
+            heroCopy.classList.add('glow');
+        }, { passive: true });
+        pin.addEventListener('pointerleave', () => heroCopy.classList.remove('glow'));
+        // brilho que segue o cursor nos cartões de projeto
+        tiles.forEach(t => t.addEventListener('pointermove', e => {
+            const r = t.getBoundingClientRect();
+            t.style.setProperty('--mx', (e.clientX - r.left) + 'px');
+            t.style.setProperty('--my', (e.clientY - r.top) + 'px');
+        }, { passive: true }));
+        // botões que puxam levemente em direção ao cursor
+        $$('.btn, .contact-links a, .nav-cta').forEach(el => {
+            el.addEventListener('pointermove', e => {
+                const r = el.getBoundingClientRect();
+                el.style.setProperty('--tx', ((e.clientX - (r.left + r.width / 2)) * 0.16).toFixed(1) + 'px');
+                el.style.setProperty('--ty', ((e.clientY - (r.top + r.height / 2)) * 0.26).toFixed(1) + 'px');
+            }, { passive: true });
+            el.addEventListener('pointerleave', () => { el.style.removeProperty('--tx'); el.style.removeProperty('--ty'); });
+        });
+    }
+
+    /* ───────── perguntas frequentes ───────── */
+    $$('.faq-q').forEach(b => b.addEventListener('click', () => {
+        const item = b.closest('.faq-item');
+        const open = !item.classList.contains('open');
+        item.classList.toggle('open', open);
+        b.setAttribute('aria-expanded', String(open));
     }));
 
-    // Projetos: grade <-> lista com preview que segue o cursor
-    const grid = document.querySelector('.proj-grid');
-    let setView = () => {};
-    if (grid && cards.length) {
-        const toggle = document.createElement('div');
-        toggle.className = 'view-toggle';
-        toggle.setAttribute('role', 'group');
-        toggle.setAttribute('aria-label', 'Modo de visualização');
-        toggle.innerHTML = '<button type="button" class="vt-btn active" data-view="grid" aria-pressed="true">grade</button><button type="button" class="vt-btn" data-view="list" aria-pressed="false">lista</button>';
-        const listEl = document.createElement('div');
-        listEl.className = 'proj-list';
-        listEl.hidden = true;
-        cards.forEach(c => {
-            const a = document.createElement('a');
-            a.className = 'pl-row'; a.href = c.href; a.target = '_blank'; a.rel = 'noopener noreferrer';
-            a.dataset.img = c.img; a.dataset.project = c.id;
-            [['pl-n', c.n], ['pl-t', c.title], ['pl-k', c.kind], ['pl-d', c.date], ['pl-a', '↗']].forEach(([cls, txt]) => {
-                const s = document.createElement('span'); s.className = cls; s.textContent = txt; a.appendChild(s);
-            });
-            listEl.appendChild(a);
+    /* ───────── orçamento → WhatsApp ───────── */
+    (function initBudget() {
+        const form = $('#bform');
+        if (!form) return;
+        const data = { servico: '', prazo: '' };
+        const panels = $$('.bstep', form), bars = $$('.bar i', form), count = $('#bCount'), err = $('#bErr');
+        let step = 1, ready = false;
+
+        function go(n) {
+            step = clamp(n, 1, 4);
+            panels.forEach(p => p.classList.toggle('active', +p.dataset.step === step));
+            bars.forEach((b, i) => b.classList.toggle('on', i < step));
+            count.textContent = '0' + step + ' / 04';
+            if (err) err.hidden = true;
+            if (ready) {   // teclado/leitor de tela: leva o foco para o novo passo
+                const h = $('.bstep.active h3', form);
+                if (h) { h.tabIndex = -1; h.focus({ preventScroll: true }); }
+            }
+        }
+        function send() {
+            const val = id => ($('#' + id).value || '').trim();
+            const nome = val('nome'), contato = val('contato');
+            if (!nome || !contato) {
+                err.hidden = false;
+                (nome ? $('#contato') : $('#nome')).focus();
+                return;
+            }
+            const msg = '*Orçamento via Portfólio*\n\nServiço: ' + data.servico +
+                '\nPrazo: ' + data.prazo +
+                '\nOrçamento: ' + (val('orcamento') || 'Não informado') +
+                '\nNome: ' + nome +
+                '\nContato: ' + contato +
+                '\nDetalhes: ' + (val('detalhes') || 'Não informado');
+            window.open('https://api.whatsapp.com/send?phone=5515996916423&text=' + encodeURIComponent(msg), '_blank', 'noopener');
+        }
+
+        form.addEventListener('click', e => {
+            const opt = e.target.closest('.opt');
+            if (opt) {
+                data[opt.dataset.k] = opt.dataset.v;
+                $$('.opt', opt.parentElement).forEach(o => o.classList.toggle('chosen', o === opt));
+                const from = step;   // clique duplo não pula etapa
+                setTimeout(() => { if (step === from) go(from + 1); }, 280);
+                return;
+            }
+            if (e.target.closest('[data-back]')) go(step - 1);
+            else if (e.target.closest('[data-next]')) go(step + 1);
+            else if (e.target.closest('[data-send]')) send();
         });
-        const prev = document.createElement('div');
-        prev.className = 'proj-preview';
-        prev.setAttribute('aria-hidden', 'true');
-        const pimg = document.createElement('img');
-        pimg.alt = '';
-        prev.appendChild(pimg);
-        grid.before(toggle); grid.after(listEl); document.body.appendChild(prev);
-
-        setView = v => {
-            grid.hidden = v === 'list'; listEl.hidden = v !== 'list';
-            toggle.querySelectorAll('.vt-btn').forEach(b => {
-                const on = b.dataset.view === v;
-                b.classList.toggle('active', on); b.setAttribute('aria-pressed', on);
-            });
-            if (v !== 'list') prev.classList.remove('show');
-        };
-        toggle.addEventListener('click', e => { const b = e.target.closest('.vt-btn'); if (b) setView(b.dataset.view); });
-
-        let tx = 0, ty = 0, cx = 0, cy = 0, raf = 0;
-        const loop = () => {
-            cx += (tx - cx) * 0.14; cy += (ty - cy) * 0.14;
-            prev.style.transform = 'translate3d(' + cx + 'px,' + cy + 'px,0)';
-            raf = prev.classList.contains('show') ? requestAnimationFrame(loop) : 0;
-        };
-        listEl.addEventListener('mousemove', e => { tx = e.clientX + 24; ty = e.clientY - 110; });
-        listEl.addEventListener('mouseover', e => {
-            const r = e.target.closest('.pl-row');
-            if (!r) return;
-            tx = e.clientX + 24; ty = e.clientY - 110;
-            if (pimg.getAttribute('src') !== r.dataset.img) pimg.src = r.dataset.img;
-            if (!prev.classList.contains('show')) { cx = tx; cy = ty; prev.classList.add('show'); if (!raf) raf = requestAnimationFrame(loop); }
+        form.addEventListener('submit', e => {
+            e.preventDefault();
+            if (step === 3) go(4); else if (step === 4) send();
         });
-        listEl.addEventListener('mouseleave', () => prev.classList.remove('show'));
-    }
+        // Enter avança (o formulário não tem botão de envio nativo)
+        form.addEventListener('keydown', e => {
+            if (e.key !== 'Enter' || e.isComposing || e.target.tagName === 'TEXTAREA') return;
+            const id = e.target.id;
+            if (id === 'orcamento') { e.preventDefault(); go(4); }
+            else if (id === 'nome') { e.preventDefault(); $('#contato').focus(); }
+            else if (id === 'contato') { e.preventDefault(); $('#detalhes').focus(); }
+        });
+        go(1);
+        ready = true;
+    })();
 
-    // ═══ MODAL DE PROJETO ═══
-    // Edite os textos aqui. O link do botão "ver projeto no ar" vem do href do card no HTML.
+    /* ───────── projetos: modal de detalhe ───────── */
+    // Edite os textos aqui. O link do botão "Ver projeto no ar" vem do href do cartão no HTML.
     const PROJECTS = {
         bucchino: {
             tagline: 'Site institucional e loja virtual reunidos em um só endereço.',
@@ -168,36 +396,45 @@ window.addEventListener('DOMContentLoaded', () => {
         }
     };
 
-    const pm = document.getElementById('projModal');
+    const cards = $$('.tile-link[data-project]').map(a => ({
+        id: a.dataset.project,
+        href: a.href,
+        title: $('h3', a).textContent,
+        date: a.dataset.date,
+        img: $('img', a).getAttribute('src'),
+        kind: 'HTML · CSS · JavaScript'
+    }));
+
+    const pm = $('#projModal');
     const pmOK = !!pm && typeof pm.showModal === 'function';
     let pmLast = null, pmTimer = 0, pmDownOnBackdrop = false;
 
-    const pmFill = (c, d) => {
-        const $ = id => document.getElementById(id);
-        $('pmEyebrow').textContent = c.kind + ' · ' + c.date;
-        $('pmTitle').textContent = c.title;
-        $('pmTagline').textContent = d.tagline;
-        $('pmAbout').textContent = d.about;
-        const list = $('pmList'), tags = $('pmTags');
+    function pmFill(c, d) {
+        $('#pmEyebrow').textContent = c.kind + ' · ' + c.date;
+        $('#pmTitle').textContent = c.title;
+        $('#pmTagline').textContent = d.tagline;
+        $('#pmAbout').textContent = d.about;
+        const shot = $('#pmShot');
+        shot.src = c.img;
+        shot.alt = 'Prévia do site ' + c.title;
+        const list = $('#pmList'), tags = $('#pmTags');
         list.replaceChildren(); tags.replaceChildren();
         d.explored.forEach(t => { const li = document.createElement('li'); li.textContent = t; list.appendChild(li); });
         d.tags.forEach(t => { const li = document.createElement('li'); li.className = 'pm-tag'; li.textContent = t; tags.appendChild(li); });
-        $('pmCta').href = c.href;
-        pm.querySelector('.pm-scroll').scrollTop = 0;
-    };
-
+        $('#pmCta').href = c.href;
+        $('.pm-scroll', pm).scrollTop = 0;
+    }
     function openProject(id) {
         const c = cards.find(x => x.id === id), d = PROJECTS[id];
         if (!c) return;
-        if (!pmOK || !d) { window.open(c.href, '_blank', 'noopener'); return; } // sem suporte/sem texto: abre o site direto
+        if (!pmOK || !d) { window.open(c.href, '_blank', 'noopener'); return; } // sem suporte: abre o site direto
         clearTimeout(pmTimer);
         pm.classList.remove('is-closing');
         pmFill(c, d);
         pmLast = document.activeElement;
         if (!pm.open) pm.showModal();
-        root$.classList.add('pm-lock');
+        root.classList.add('pm-lock');
     }
-
     function closeProject(now) {
         if (!pmOK || !pm.open) return;
         clearTimeout(pmTimer);
@@ -210,45 +447,41 @@ window.addEventListener('DOMContentLoaded', () => {
 
     if (pmOK) {
         pm.addEventListener('close', () => {
-            root$.classList.remove('pm-lock');
+            root.classList.remove('pm-lock');
             if (pmLast && typeof pmLast.focus === 'function') pmLast.focus({ preventScroll: true });
         });
-        pm.addEventListener('cancel', e => { e.preventDefault(); closeProject(); }); // Esc com animação
+        pm.addEventListener('cancel', e => { e.preventDefault(); closeProject(); });
         pm.addEventListener('pointerdown', e => { pmDownOnBackdrop = e.target === pm; });
         pm.addEventListener('click', e => {
             if (e.target.closest('[data-pm-close]') || (e.target === pm && pmDownOnBackdrop)) closeProject();
         });
     }
-
-    // clique no card (grade) ou na linha (lista) abre o modal; ctrl/cmd/shift/botão do meio seguem o link normal
+    // clique no cartão abre o modal; ctrl/cmd/shift/botão do meio seguem o link normal
     document.addEventListener('click', e => {
         if (!pmOK || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-        const a = e.target.closest('.proj-card, .pl-row');
+        const a = e.target.closest('.tile-link');
         if (!a || !a.dataset.project || !PROJECTS[a.dataset.project]) return;
         e.preventDefault();
         openProject(a.dataset.project);
     });
 
-    // ═══ VISUALIZADOR DE CV ═══
-    // <dialog> + pdf.js carregado só no primeiro uso (pré-aquecido no hover/toque).
-    // Se o navegador não tiver <dialog>, os links [data-cv-open] seguem o href e abrem o PDF em nova aba.
+    /* ───────── currículo: visualizador (dialog + pdf.js sob demanda) ───────── */
     (function initCvViewer() {
-        const cvm = document.getElementById('cvModal');
-        if (!cvm || typeof cvm.showModal !== 'function') return;
+        const cvm = $('#cvModal');
+        if (!cvm || typeof cvm.showModal !== 'function') return; // sem <dialog>: os links abrem o PDF em nova aba
 
-        const SRC   = cvm.dataset.src;
+        const SRC = cvm.dataset.src;
         // versão fixa; build "legacy" roda em Safari/iOS mais antigos. Para hospedar você mesmo, copie
         // pdf.min.mjs e pdf.worker.min.mjs dessa pasta do pacote pdfjs-dist e aponte PDFJS para a sua pasta.
         const PDFJS = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@5.4.296/legacy/build/';
         const ZOOMS = [1, 1.4, 1.9, 2.6];
         const MAX_PX = 14e6; // teto de pixels por canvas (limite de memória no iOS)
 
-        const $ = id => document.getElementById(id);
-        const body = $('cvBody'), pages = $('cvPages'), state = $('cvState'), stateMsg = $('cvStateMsg');
-        const retry = $('cvRetry'), pageLbl = $('cvPage'), zIn = $('cvZoomIn'), zOut = $('cvZoomOut');
-        const dl = $('cvDownload'), dlLabel = dl.querySelector('.cvm-dl-label');
+        const body = $('#cvBody'), pages = $('#cvPages'), state = $('#cvState'), stateMsg = $('#cvStateMsg');
+        const retry = $('#cvRetry'), pageLbl = $('#cvPage'), zIn = $('#cvZoomIn'), zOut = $('#cvZoomOut');
+        const dl = $('#cvDownload'), dlLabel = $('.cvm-dl-label', dl);
 
-        let libP = null, docP = null;           // promessas em cache (pdf.js e documento)
+        let libP = null, docP = null;
         let sheets = [], tasks = [];
         let zoom = 0, runId = 0, paintedKey = null;
         let last = null, closeTimer = 0, resizeTimer = 0, dlTimer = 0, raf = 0, downOnBackdrop = false;
@@ -257,7 +490,6 @@ window.addEventListener('DOMContentLoaded', () => {
             m.GlobalWorkerOptions.workerSrc = PDFJS + 'pdf.worker.min.mjs';
             return m;
         }).catch(err => { libP = null; throw err; }));
-
         const loadDoc = () => docP || (docP = loadLib()
             .then(m => m.getDocument({ url: SRC, isEvalSupported: false }).promise)
             .catch(err => { docP = null; throw err; }));
@@ -268,13 +500,9 @@ window.addEventListener('DOMContentLoaded', () => {
             retry.hidden = mode !== 'error';
             if (msg) stateMsg.textContent = msg;
         };
+        const cancelTasks = () => { tasks.forEach(t => { try { t.cancel(); } catch (e) {} }); tasks = []; };
 
-        const cancelTasks = () => {
-            tasks.forEach(t => { try { t.cancel(); } catch (e) {} });
-            tasks = [];
-        };
-
-        // cria um canvas por página já com a proporção certa (layout estável antes de desenhar)
+        // um canvas por página, já com a proporção certa (layout estável antes de desenhar)
         async function buildSheets(pdf) {
             pages.replaceChildren();
             sheets = [];
@@ -290,7 +518,6 @@ window.addEventListener('DOMContentLoaded', () => {
                 sheets.push({ page, vp, c });
             }
         }
-
         async function paint(id) {
             const dpr = Math.min(window.devicePixelRatio || 1, 2);
             for (const s of sheets) {
@@ -309,7 +536,6 @@ window.addEventListener('DOMContentLoaded', () => {
             }
             return true;
         }
-
         const keyNow = () => Math.round(body.clientWidth) + '|' + zoom + '|' + (window.devicePixelRatio || 1);
 
         async function render(rebuild) {
@@ -320,7 +546,7 @@ window.addEventListener('DOMContentLoaded', () => {
             paintedKey = null;
             try {
                 if (rebuild || !sheets.length) {
-                    setState('loading', 'carregando currículo…');
+                    setState('loading', 'Carregando currículo…');
                     const pdf = await loadDoc();
                     if (id !== runId) return;
                     await buildSheets(pdf);
@@ -335,8 +561,6 @@ window.addEventListener('DOMContentLoaded', () => {
                 setState('error', 'Não consegui exibir o currículo aqui. Você ainda pode abrir em nova aba ou baixar o PDF.');
             }
         }
-
-        // "1 / 2" no cabeçalho (só aparece com mais de uma página)
         function updatePage() {
             raf = 0;
             if (sheets.length < 2) { pageLbl.textContent = 'PDF'; return; }
@@ -355,13 +579,13 @@ window.addEventListener('DOMContentLoaded', () => {
             zIn.disabled = zoom === ZOOMS.length - 1;
         }
         function setZoom(i) {
-            const n = Math.max(0, Math.min(ZOOMS.length - 1, i));
+            const n = clamp(i, 0, ZOOMS.length - 1);
             if (n === zoom) return;
             const cx = (body.scrollLeft + body.clientWidth / 2) / (body.scrollWidth || 1);
             const cy = (body.scrollTop + body.clientHeight / 2) / (body.scrollHeight || 1);
             applyZoom(n);
             body.scrollLeft = cx * body.scrollWidth - body.clientWidth / 2;
-            body.scrollTop  = cy * body.scrollHeight - body.clientHeight / 2;
+            body.scrollTop = cy * body.scrollHeight - body.clientHeight / 2;
             if (sheets.length) render();
         }
         zIn.addEventListener('click', () => setZoom(zoom + 1));
@@ -372,10 +596,8 @@ window.addEventListener('DOMContentLoaded', () => {
             else if (e.key === '-') { e.preventDefault(); setZoom(zoom - 1); }
             else if (e.key === '0') { e.preventDefault(); setZoom(0); }
         });
-
         retry.addEventListener('click', () => render(true));
 
-        // refaz o desenho se a largura mudar (rotação, resize); alturas diferentes não contam
         new ResizeObserver(() => {
             if (!cvm.open || !sheets.length) return;
             clearTimeout(resizeTimer);
@@ -388,13 +610,12 @@ window.addEventListener('DOMContentLoaded', () => {
             cvm.classList.remove('is-closing');
             last = trigger || document.activeElement;
             if (!cvm.open) cvm.showModal();
-            root$.classList.add('cv-lock');
+            root.classList.add('cv-lock');
             body.scrollTop = 0; body.scrollLeft = 0;
-            applyZoom(0);                                // sempre abre "ajustado à largura"
-            body.focus({ preventScroll: true });         // setas/PgDn já rolam o documento
+            applyZoom(0);
+            body.focus({ preventScroll: true });
             render();
         }
-
         function close(now) {
             if (!cvm.open) return;
             clearTimeout(closeTimer);
@@ -407,27 +628,27 @@ window.addEventListener('DOMContentLoaded', () => {
         window.__closeCv = () => close(true);
 
         cvm.addEventListener('close', () => {
-            root$.classList.remove('cv-lock');
-            runId++; cancelTasks();                      // desenho interrompido (paintedKey segue null) refaz na próxima abertura
+            root.classList.remove('cv-lock');
+            runId++; cancelTasks();
             if (last && typeof last.focus === 'function') last.focus({ preventScroll: true });
         });
-        cvm.addEventListener('cancel', e => { e.preventDefault(); close(); }); // Esc com animação
+        cvm.addEventListener('cancel', e => { e.preventDefault(); close(); });
         cvm.addEventListener('pointerdown', e => { downOnBackdrop = e.target === cvm; });
         cvm.addEventListener('click', e => {
             if (e.target.closest('[data-cv-close]') || (e.target === cvm && downOnBackdrop)) close();
         });
 
-        // feedback do botão de baixar (o download em si é nativo via atributo download)
+        // feedback do botão de baixar (o download em si é nativo, pelo atributo download)
         dl.addEventListener('click', () => {
             clearTimeout(dlTimer);
-            dlLabel.textContent = 'baixando…';
+            dlLabel.textContent = 'Baixando…';
             dlTimer = setTimeout(() => {
-                dlLabel.textContent = 'baixado ✓';
-                dlTimer = setTimeout(() => { dlLabel.textContent = 'baixar PDF'; }, 2600);
+                dlLabel.textContent = 'Baixado ✓';
+                dlTimer = setTimeout(() => { dlLabel.textContent = 'Baixar PDF'; }, 2600);
             }, 900);
         });
 
-        // qualquer [data-cv-open] abre o visualizador; ctrl/cmd/shift/botão do meio seguem o link normal
+        // qualquer [data-cv-open] abre o visualizador; ctrl/cmd/shift/botão do meio seguem o link
         document.addEventListener('click', e => {
             if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
             const a = e.target.closest('[data-cv-open]');
@@ -446,413 +667,181 @@ window.addEventListener('DOMContentLoaded', () => {
         ['pointerover', 'touchstart', 'focusin'].forEach(t => document.addEventListener(t, prewarm, { passive: true }));
     })();
 
-    // Este site em números (Performance API)
-    const stat = k => document.querySelector('[data-stat="' + k + '"]');
-    if (stat('size')) {
-        let lcp = 0;
-        const paint = () => {
-            const res = performance.getEntriesByType('resource');
-            const nav = performance.getEntriesByType('navigation')[0];
-            const bytes = res.reduce((s, r) => s + (r.transferSize || 0), 0) + (nav ? nav.transferSize || 0 : 0);
-            stat('size').textContent = !bytes ? 'em cache' : bytes >= 1048576 ? (bytes / 1048576).toFixed(1) + ' MB' : Math.round(bytes / 1024) + ' KB';
-            stat('reqs').textContent = res.length + 1;
-            stat('lcp').textContent = lcp ? (lcp / 1000).toFixed(2) + ' s' : '—';
-            stat('dom').textContent = document.getElementsByTagName('*').length;
-        };
-        try { new PerformanceObserver(l => { const e = l.getEntries(); lcp = e[e.length - 1].startTime; paint(); }).observe({ type: 'largest-contentful-paint', buffered: true }); } catch (e) {}
-        try { new PerformanceObserver(paint).observe({ type: 'resource' }); } catch (e) {}
-        paint();
-        window.addEventListener('load', () => setTimeout(paint, 600));
-    }
+    /* ───────── paleta de comandos (Ctrl/⌘ + K) ───────── */
+    (function initPalette() {
+        const el = $('#cmdk'), input = $('#cmdkInput'), list = $('#cmdkList'), toast = $('#toast');
+        if (!el || !input || !list) return;
 
-    // Último commit (GitHub, com cache de 10 min)
-    const git = document.getElementById('ssGit');
-    if (git) {
-        const ago = d => {
-            const m = Math.round((Date.now() - new Date(d)) / 6e4);
-            if (m < 60) return 'há ' + Math.max(m, 1) + ' min';
-            const h = Math.round(m / 60);
-            return h < 48 ? 'há ' + h + ' h' : 'há ' + Math.round(h / 24) + ' dias';
-        };
-        const show = p => { git.textContent = 'último commit · ' + ago(p.at) + ' · ' + p.repo + ' ↗'; git.href = 'https://github.com/' + p.full; };
-        (async () => {
-            try {
-                const c = JSON.parse(sessionStorage.getItem('kl-gh') || 'null');
-                if (c && Date.now() - c.t < 6e5) return show(c.p);
-                const r = await fetch('https://api.github.com/users/oKaiquelopes/events/public');
-                if (!r.ok) throw 0;
-                const ev = (await r.json()).find(e => e.type === 'PushEvent');
-                if (!ev) throw 0;
-                const p = { at: ev.created_at, repo: ev.repo.name.split('/')[1], full: ev.repo.name };
-                sessionStorage.setItem('kl-gh', JSON.stringify({ t: Date.now(), p }));
-                show(p);
-            } catch (e) { git.textContent = 'github · @oKaiquelopes ↗'; }
-        })();
-    }
-
-    // Tema (escuro / papel)
-    const setTheme = t => {
-        if (t) root$.dataset.theme = t; else delete root$.dataset.theme;
-        try { t ? localStorage.setItem('kl-theme', t) : localStorage.removeItem('kl-theme'); } catch (e) {}
-        const m = document.querySelector('meta[name="theme-color"]');
-        if (m) m.content = t ? '#f1ece2' : '#0d0e10';
-    };
-    const toggleTheme = () => {
-        // classe temporária só durante a troca, pra transição suave sem pesar o resto do tempo
-        root$.classList.add('theme-fade');
-        setTheme(root$.dataset.theme === 'paper' ? '' : 'paper');
-        setTimeout(() => root$.classList.remove('theme-fade'), 450);
-    };
-    // mantém várias abas sincronizadas
-    window.addEventListener('storage', e => {
-        if (e.key === 'kl-theme') { if (e.newValue) root$.dataset.theme = e.newValue; else delete root$.dataset.theme; }
-    });
-    if (root$.dataset.theme === 'paper') setTheme('paper');
-
-    // Comandos extras para a paleta
-    const openNew = u => window.open(u, '_blank', 'noopener');
-    window.__cmdkExtra = () => [
-        ...cards.map(c => ({ g: 'projetos', icon: c.n, label: c.title, hint: c.kind, kw: 'projeto case ' + c.kind + ' ' + c.date, run: () => openProject(c.id) })),
-        { g: 'projetos', icon: '?', label: 'Projeto aleatório', hint: 'surpreenda-me', kw: 'random sorte acaso', run: () => openProject(cards[Math.floor(Math.random() * cards.length)].id) },
-        { g: 'projetos', icon: '≡', label: 'Ver projetos em lista', hint: 'índice', kw: 'lista grade visualizacao indice', run: () => { setView('list'); jump('#projetos'); } },
-        { g: 'projetos', icon: '▦', label: 'Ver projetos em grade', hint: 'cards', kw: 'grade cards visualizacao', run: () => { setView('grid'); jump('#projetos'); } },
-        { g: 'sistema', icon: '◐', label: 'Trocar tema', hint: 'escuro / papel', kw: 'tema claro escuro dark light papel cor', run: toggleTheme },
-        { g: 'sistema', icon: '↗', label: 'Ver código-fonte', hint: 'GitHub', kw: 'source codigo repositorio', run: () => openNew('https://github.com/oKaiquelopes') },
-        { g: 'sistema', icon: '#', label: 'Este site em números', hint: 'métricas', kw: 'performance peso lcp stats numeros', run: () => jump('#siteStats') }
-    ];
-
-    // Atalhos estilo vim: g + letra
-    let gAt = 0;
-    const gMap = { p: '#projetos', r: '#processo', s: '#about', f: '#faq', d: '#testimonials', o: '#budget-section', n: '#siteStats' };
-    document.addEventListener('keydown', e => {
-        if (e.metaKey || e.ctrlKey || e.altKey || (e.target.closest && e.target.closest('input,textarea,select,[contenteditable],.cmdk,.pm,.cvm'))) return;
-        const k = e.key.toLowerCase();
-        if (gAt && Date.now() - gAt < 900 && gMap[k]) { e.preventDefault(); jump(gMap[k]); gAt = 0; return; }
-        gAt = k === 'g' ? Date.now() : 0;
-    });
-
-    // PALETA DE COMANDOS — Ctrl/⌘ + K
-    (function initCommandPalette() {
-        const root  = document.getElementById('cmdk');
-        const input = document.getElementById('cmdkInput');
-        const list  = document.getElementById('cmdkList');
-        const toast = document.getElementById('cmdkToast');
-        if (!root || !input || !list) return;
-
-        const EMAIL  = 'kaiquelopes.dev@gmail.com';
-        const WHATS  = 'https://api.whatsapp.com/send?phone=5515996916423&text=' + encodeURIComponent('Olá! Vim pelo portfólio!');
-        const isMac  = /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent);
-        const html   = document.documentElement;
-
-        // rótulo do atalho conforme o sistema
-        document.querySelectorAll('.cmdk-keys').forEach(el => { el.textContent = isMac ? '⌘ K' : 'Ctrl K'; });
-
-        // ── helpers ──
-        const norm = s => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
-        const goTo = sel => () => { const el = document.querySelector(sel); if (el) el.scrollIntoView(); };
+        const EMAIL = 'kaiquelopes.dev@gmail.com';
+        const WHATS = 'https://api.whatsapp.com/send?phone=5515996916423&text=' + encodeURIComponent('Olá! Vim pelo site!');
+        const goTo = sel => () => { const t = $(sel); if (t) t.scrollIntoView({ behavior: behavior() }); };
         const openUrl = url => () => window.open(url, '_blank', 'noopener');
 
         let toastTimer;
         function showToast(msg) {
-            if (!toast) return;
             toast.textContent = msg;
             toast.classList.add('show');
             clearTimeout(toastTimer);
             toastTimer = setTimeout(() => toast.classList.remove('show'), 2200);
         }
         async function copyEmail() {
-            try {
-                await navigator.clipboard.writeText(EMAIL);
-                showToast('e-mail copiado ✓');
-            } catch (_) {
+            try { await navigator.clipboard.writeText(EMAIL); showToast('E-mail copiado ✓'); }
+            catch (_) {
                 const t = document.createElement('textarea');
-                t.value = EMAIL;
-                t.style.cssText = 'position:fixed;opacity:0;top:0;left:0';
-                document.body.appendChild(t);
-                t.select();
+                t.value = EMAIL; t.style.cssText = 'position:fixed;opacity:0;top:0;left:0';
+                document.body.appendChild(t); t.select();
                 let ok = false;
                 try { ok = document.execCommand('copy'); } catch (__) {}
                 t.remove();
-                showToast(ok ? 'e-mail copiado ✓' : EMAIL);
+                showToast(ok ? 'E-mail copiado ✓' : EMAIL);
             }
         }
+        const viewCv = () => { if (window.__openCv) window.__openCv(); else window.open('docs/Kaique-Lopes-CV.pdf', '_blank', 'noopener'); };
+        const downloadCv = () => {
+            const a = document.createElement('a');
+            a.href = 'docs/Kaique-Lopes-CV.pdf'; a.download = 'Kaique-Lopes-CV.pdf';
+            document.body.appendChild(a); a.click(); a.remove();
+            showToast('Baixando o currículo…');
+        };
 
-        // ── comandos ──
         const commands = [
-            { g: 'navegar', icon: '#', label: 'Início',      hint: 'topo',           kw: 'home hero topo',                          run: () => window.scrollTo({ top: 0 }) },
-            { g: 'navegar', icon: '#', label: 'Projetos',    hint: 'trabalhos',      kw: 'portfolio cases trabalhos sites',         run: goTo('#projetos') },
-            { g: 'navegar', icon: '#', label: 'Processo',    hint: 'como funciona',  kw: 'etapas metodologia passos',               run: goTo('#processo') },
-            { g: 'navegar', icon: '#', label: 'Sobre',       hint: 'quem sou',       kw: 'bio about kaique',                        run: goTo('#about') },
-            { g: 'navegar', icon: '#', label: 'FAQ',         hint: 'dúvidas',        kw: 'perguntas duvidas respostas',             run: goTo('#faq') },
-            { g: 'navegar', icon: '#', label: 'Depoimentos', hint: 'clientes',       kw: 'avaliacoes feedback opiniao',             run: goTo('#testimonials') },
-            { g: 'navegar', icon: '#', label: 'Orçamento',   hint: '4 perguntas',    kw: 'proposta preco cotacao contratar form',   run: goTo('#budget-section') },
+            { g: 'Navegar', icon: '↑', label: 'Início',       hint: 'topo',          kw: 'home hero topo',                    run: () => window.scrollTo({ top: 0, behavior: behavior() }) },
+            { g: 'Navegar', icon: '#', label: 'Sobre',        hint: 'quem sou',      kw: 'bio about kaique',                  run: goTo('#about') },
+            { g: 'Navegar', icon: '#', label: 'Projetos',     hint: 'trabalhos',     kw: 'portfolio cases trabalhos sites',   run: goTo('#projetos') },
+            { g: 'Navegar', icon: '#', label: 'Processo',     hint: 'como funciona', kw: 'etapas metodologia passos',         run: goTo('#processo') },
+            { g: 'Navegar', icon: '#', label: 'Casa OPOCA',   hint: 'além da tela',  kw: 'trajetoria opoca cultura batuque',  run: goTo('#alem-da-tela') },
+            { g: 'Navegar', icon: '#', label: 'Depoimentos',  hint: 'clientes',      kw: 'avaliacoes feedback opiniao',       run: goTo('#testimonials') },
+            { g: 'Navegar', icon: '#', label: 'Perguntas',    hint: 'faq',           kw: 'faq duvidas respostas',             run: goTo('#faq') },
+            { g: 'Navegar', icon: '#', label: 'Orçamento',    hint: '4 perguntas',   kw: 'proposta preco cotacao contratar',  run: goTo('#budget-section') },
+            { g: 'Navegar', icon: '#', label: 'Contato',      hint: 'e-mail e redes', kw: 'contato email redes',              run: goTo('#contato-section') },
 
-            { g: 'ações',   icon: '↗', label: 'Ver CV',             hint: 'visualizar',     kw: 'curriculo resume ver visualizar pdf abrir', run: () => { if (window.__openCv) window.__openCv(); else window.open('docs/Kaique-Lopes-CV.pdf', '_blank', 'noopener'); } },
-            { g: 'ações',   icon: '↓', label: 'Baixar CV',          hint: 'PDF',            kw: 'curriculo resume download baixar pdf',      run: () => { const a = document.createElement('a'); a.href = 'docs/Kaique-Lopes-CV.pdf'; a.download = 'Kaique-Lopes-CV.pdf'; document.body.appendChild(a); a.click(); a.remove(); } },
-            { g: 'ações',   icon: '↗', label: 'Falar no WhatsApp',  hint: 'abre a conversa', kw: 'zap whats contato mensagem chat',   run: openUrl(WHATS) },
-            { g: 'ações',   icon: '@', label: 'Enviar e-mail',      hint: 'abre o app',     kw: 'email mail contato gmail',          run: () => { window.location.href = 'mailto:' + EMAIL; } },
-            { g: 'ações',   icon: '⎘', label: 'Copiar e-mail',      hint: 'copia',          kw: 'email mail copiar clipboard',       run: copyEmail },
+            ...cards.map((c, i) => ({ g: 'Projetos', icon: String(i + 1), label: c.title, hint: c.date, kw: 'projeto case site ' + c.kind, run: () => openProject(c.id) })),
+            { g: 'Projetos', icon: '?', label: 'Projeto aleatório', hint: 'surpreenda-me', kw: 'random sorte acaso', run: () => openProject(cards[Math.floor(Math.random() * cards.length)].id) },
 
-            { g: 'redes',   icon: '↗', label: 'GitHub',    hint: '@oKaiquelopes', kw: 'codigo repositorios git',   run: openUrl('https://github.com/oKaiquelopes') },
-            { g: 'redes',   icon: '↗', label: 'LinkedIn',  hint: 'perfil',        kw: 'linkedin rede profissional', run: openUrl('https://www.linkedin.com/in/kaique-lopes-779450263/') },
-            { g: 'redes',   icon: '↗', label: 'Instagram', hint: '@kaique.exe',   kw: 'insta redes social',        run: openUrl('https://www.instagram.com/kaique.exe/') },
-            ...(window.__cmdkExtra ? window.__cmdkExtra() : [])
+            { g: 'Ações', icon: '↗', label: 'Ver currículo',      hint: 'visualizar',  kw: 'curriculo cv resume ver visualizar pdf abrir', run: viewCv },
+            { g: 'Ações', icon: '↓', label: 'Baixar currículo',   hint: 'PDF',         kw: 'curriculo cv resume download baixar pdf',      run: downloadCv },
+            { g: 'Ações', icon: '↗', label: 'Falar no WhatsApp',  hint: 'abre a conversa', kw: 'zap whats contato mensagem chat',          run: openUrl(WHATS) },
+            { g: 'Ações', icon: '@', label: 'Enviar e-mail',      hint: 'abre o app',  kw: 'email mail contato gmail',                     run: () => { window.location.href = 'mailto:' + EMAIL; } },
+            { g: 'Ações', icon: '⎘', label: 'Copiar e-mail',      hint: 'copia',       kw: 'email mail copiar clipboard',                  run: copyEmail },
+
+            { g: 'Redes', icon: '↗', label: 'GitHub',    hint: '@oKaiquelopes', kw: 'codigo repositorios git',     run: openUrl('https://github.com/oKaiquelopes') },
+            { g: 'Redes', icon: '↗', label: 'LinkedIn',  hint: 'perfil',        kw: 'linkedin rede profissional',  run: openUrl('https://www.linkedin.com/in/kaique-lopes-779450263/') },
+            { g: 'Redes', icon: '↗', label: 'Instagram', hint: '@kaique.exe',   kw: 'insta redes social',          run: openUrl('https://www.instagram.com/kaique.exe/') }
         ];
         commands.forEach(c => { c._n = norm(c.label + ' ' + c.kw + ' ' + c.g); });
 
-        // ── render ──
-        let items = [];
-        let active = 0;
+        let items = [], active = 0, lastFocus = null;
 
-        function markLabel(label, tokens) {
-            const n = norm(label);
-            const mask = new Array(label.length).fill(false);
+        function mark(label, tokens) {
+            const n = norm(label), m = new Array(label.length).fill(false);
             tokens.forEach(t => {
                 let i = n.indexOf(t);
-                while (i > -1) {
-                    for (let k = i; k < i + t.length; k++) mask[k] = true;
-                    i = n.indexOf(t, i + t.length);
-                }
+                while (i > -1) { for (let k = i; k < i + t.length; k++) m[k] = true; i = n.indexOf(t, i + t.length); }
             });
             const frag = document.createDocumentFragment();
             let buf = '', on = false;
             const flush = () => {
                 if (!buf) return;
                 const node = document.createElement(on ? 'mark' : 'span');
-                node.textContent = buf;
-                frag.appendChild(node);
-                buf = '';
+                node.textContent = buf; frag.appendChild(node); buf = '';
             };
-            for (let i = 0; i < label.length; i++) {
-                if (mask[i] !== on) { flush(); on = mask[i]; }
-                buf += label[i];
-            }
+            for (let i = 0; i < label.length; i++) { if (m[i] !== on) { flush(); on = m[i]; } buf += label[i]; }
             flush();
             return frag;
         }
-
         function setActive(i, scroll) {
-            const rows = list.querySelectorAll('.cmdk-item');
+            const rows = $$('.cmdk-item', list);
             if (rows[active]) { rows[active].classList.remove('is-active'); rows[active].setAttribute('aria-selected', 'false'); }
             active = i;
             const row = rows[i];
             if (!row) return;
-            row.classList.add('is-active');
-            row.setAttribute('aria-selected', 'true');
+            row.classList.add('is-active'); row.setAttribute('aria-selected', 'true');
             input.setAttribute('aria-activedescendant', row.id);
             if (scroll) row.scrollIntoView({ block: 'nearest' });
         }
-
         function render() {
-            const q = input.value.trim();
-            const tokens = norm(q).split(/\s+/).filter(Boolean);
+            const tokens = norm(input.value).split(/\s+/).filter(Boolean);
             items = commands.filter(c => tokens.every(t => c._n.includes(t)));
-            list.textContent = '';
-            active = 0;
-
+            list.replaceChildren();
             if (!items.length) {
-                const empty = document.createElement('div');
-                empty.className = 'cmdk-empty';
-                empty.textContent = 'nada encontrado para "' + q + '"';
-                list.appendChild(empty);
-                input.removeAttribute('aria-activedescendant');
-                return;
+                const d = document.createElement('div');
+                d.className = 'cmdk-empty'; d.textContent = 'Nada encontrado.';
+                list.appendChild(d); active = 0; return;
             }
-
-            let lastGroup = '';
+            let g = '';
             items.forEach((c, i) => {
-                if (c.g !== lastGroup) {
+                if (c.g !== g) {
+                    g = c.g;
                     const h = document.createElement('div');
-                    h.className = 'cmdk-group';
-                    h.setAttribute('role', 'presentation');
-                    h.textContent = c.g;
+                    h.className = 'cmdk-group'; h.setAttribute('role', 'presentation'); h.textContent = g;
                     list.appendChild(h);
-                    lastGroup = c.g;
                 }
                 const row = document.createElement('div');
-                row.className = 'cmdk-item';
-                row.id = 'cmdk-opt-' + i;
-                row.setAttribute('role', 'option');
-                row.setAttribute('aria-selected', 'false');
-
-                const ico = document.createElement('span');
-                ico.className = 'cmdk-ico';
-                ico.setAttribute('aria-hidden', 'true');
-                ico.textContent = c.icon;
-
-                const lab = document.createElement('span');
-                lab.className = 'cmdk-label';
-                lab.appendChild(markLabel(c.label, tokens));
-
-                const hint = document.createElement('span');
-                hint.className = 'cmdk-hint';
-                hint.textContent = c.hint;
-
-                row.append(ico, lab, hint);
-                row.addEventListener('mousemove', () => { if (active !== i) setActive(i, false); });
-                row.addEventListener('click', () => runItem(i));
+                row.className = 'cmdk-item'; row.id = 'cmdk-' + i;
+                row.setAttribute('role', 'option'); row.setAttribute('aria-selected', 'false');
+                const ic = document.createElement('span'); ic.className = 'cmdk-ic'; ic.setAttribute('aria-hidden', 'true'); ic.textContent = c.icon;
+                const lb = document.createElement('span'); lb.className = 'cmdk-label'; lb.appendChild(mark(c.label, tokens));
+                const ht = document.createElement('span'); ht.className = 'cmdk-hint'; ht.textContent = c.hint;
+                row.append(ic, lb, ht);
+                row.addEventListener('mousemove', () => { if (active !== i) setActive(i); });
+                row.addEventListener('click', () => run(i));
                 list.appendChild(row);
             });
-            setActive(0, false);
-            list.scrollTop = 0;
+            setActive(0);
         }
-
-        // ── abrir / fechar ──
-        let lastFocus = null;
-        const isOpen = () => root.classList.contains('open');
-
-        function openPalette() {
-            if (isOpen()) return;
-            if (window.__closeProject) window.__closeProject();
-            if (window.__closeCv) window.__closeCv();
-            lastFocus = document.activeElement;
-            closeMenu();                       // fecha o menu mobile, se estiver aberto
-            input.value = '';
-            render();
-            root.classList.add('open');
-            root.setAttribute('aria-hidden', 'false');
-            html.classList.add('cmdk-lock');
-            input.focus({ preventScroll: true });
-        }
-        function closePalette() {
-            if (!isOpen()) return;
-            root.classList.remove('open');
-            root.setAttribute('aria-hidden', 'true');
-            html.classList.remove('cmdk-lock');
-            if (lastFocus && typeof lastFocus.focus === 'function') lastFocus.focus({ preventScroll: true });
-        }
-        function runItem(i) {
+        function run(i) {
             const c = items[i];
             if (!c) return;
-            closePalette();
-            c.run();
+            close();
+            setTimeout(c.run, 140);
+        }
+        function open() {
+            if ($('dialog[open]')) return;
+            setMenu(false);
+            lastFocus = document.activeElement;
+            input.value = '';
+            render();
+            el.classList.add('open'); el.setAttribute('aria-hidden', 'false');
+            root.classList.add('lock');
+            setTimeout(() => input.focus(), 30);
+        }
+        function close() {
+            if (!el.classList.contains('open')) return;
+            el.classList.remove('open'); el.setAttribute('aria-hidden', 'true');
+            root.classList.remove('lock');
+            if (lastFocus && lastFocus.focus) lastFocus.focus({ preventScroll: true });
         }
 
-        // ── eventos ──
-        document.querySelectorAll('[data-cmdk-open]').forEach(b => b.addEventListener('click', openPalette));
-        root.querySelectorAll('[data-cmdk-close]').forEach(b => b.addEventListener('click', closePalette));
         input.addEventListener('input', render);
-        list.addEventListener('mousedown', e => e.preventDefault()); // mantém o foco no input
-
         input.addEventListener('keydown', e => {
-            if (e.isComposing) return;
-            const n = items.length;
-            switch (e.key) {
-                case 'ArrowDown': e.preventDefault(); if (n) setActive((active + 1) % n, true); break;
-                case 'ArrowUp':   e.preventDefault(); if (n) setActive((active - 1 + n) % n, true); break;
-                case 'Home':      e.preventDefault(); if (n) setActive(0, true); break;
-                case 'End':       e.preventDefault(); if (n) setActive(n - 1, true); break;
-                case 'Enter':     e.preventDefault(); runItem(active); break;
-                case 'Tab':       e.preventDefault(); break; // foco preso na paleta
-            }
+            if (e.key === 'ArrowDown') { e.preventDefault(); setActive((active + 1) % items.length, true); }
+            else if (e.key === 'ArrowUp') { e.preventDefault(); setActive((active - 1 + items.length) % items.length, true); }
+            else if (e.key === 'Enter') { e.preventDefault(); run(active); }
+            else if (e.key === 'Tab') e.preventDefault();   // foco fica preso no campo de busca
         });
-
+        el.addEventListener('click', e => { if (e.target.closest('[data-cmdk-close]')) close(); });
+        document.addEventListener('click', e => { if (e.target.closest('[data-cmdk-open]')) open(); });
         document.addEventListener('keydown', e => {
-            if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k') {
+            if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
                 e.preventDefault();
-                isOpen() ? closePalette() : openPalette();
-            } else if (e.key === 'Escape' && isOpen()) {
-                e.preventDefault();
-                closePalette();
+                el.classList.contains('open') ? close() : open();
+            } else if (e.key === 'Escape') {
+                if (el.classList.contains('open')) close();
+                else if (menu.classList.contains('open')) setMenu(false);
             }
         });
     })();
 
-    // ACORDEÃO DO FAQ
-    const faqItems = document.querySelectorAll('.faq-item');
-    faqItems.forEach(item => {
-        const btn = item.querySelector('.faq-q');
-        const answer = item.querySelector('.faq-a');
-        btn.addEventListener('click', () => {
-            const isOpen = item.classList.contains('open');
-            faqItems.forEach(other => {
-                other.classList.remove('open');
-                other.querySelector('.faq-q').setAttribute('aria-expanded', 'false');
-                other.querySelector('.faq-a').style.maxHeight = null;
-            });
-            if (!isOpen) {
-                item.classList.add('open');
-                btn.setAttribute('aria-expanded', 'true');
-                answer.style.maxHeight = answer.scrollHeight + 'px';
-            }
-        });
-    });
+    /* ───────── ano do rodapé ───────── */
+    $$('[data-year]').forEach(el => { el.textContent = new Date().getFullYear(); });
 
-    // REVEAL ON SCROLL (também controla a linha do processo, via .reveal.active)
-    const obs = new IntersectionObserver((entries) => {
-        entries.forEach(e => {
-            if (e.isIntersecting) {
-                e.target.classList.add('active');
-                obs.unobserve(e.target);
-            }
-        });
-    }, { threshold: 0.15 });
-    document.querySelectorAll('.reveal').forEach(el => obs.observe(el));
-
-    // COUNTER ANIMATION — dispara quando os números entram na tela
-    const counters = [
-        { el: document.getElementById('count1'), target: 20, suffix: '+' },
-        { el: document.getElementById('count2'), target: 3,  suffix: '+' },
-        { el: document.getElementById('count3'), target: 5,  suffix: ''  }
-    ];
-    function animateCount(el, target, suffix, duration) {   
-        const start = performance.now();
-        function tick(now) {
-            const progress = Math.min((now - start) / duration, 1);
-            const eased = 1 - Math.pow(1 - progress, 3);
-            el.textContent = Math.floor(eased * target) + suffix;
-            if (progress < 1) requestAnimationFrame(tick);
-            else el.textContent = target + suffix;
-        }
-        requestAnimationFrame(tick);
-    }
-    const numbersEl = document.querySelector('.hero-numbers');
-    if (numbersEl) {
-        const numObs = new IntersectionObserver((entries) => {
-            entries.forEach(entry => {
-                if (entry.isIntersecting) {
-                    counters.forEach((c, i) => {
-                        if (c.el) setTimeout(() => animateCount(c.el, c.target, c.suffix, 1300), i * 200);
-                    });
-                    numObs.unobserve(entry.target);
-                }
-            });
-        }, { threshold: 0.4 });
-        numObs.observe(numbersEl);
-    }
-});
-
-// FORM — global para os onclick="" funcionarem
-let current = 1;
-const data = { servico:'', prazo:'', orcamento:'', nome:'', contato:'', detalhes:'' };
-const labels = ['01 / 04','02 / 04','03 / 04','04 / 04'];
-
-function updateProgress() {
-    document.getElementById('progress').innerText = labels[current - 1];
-    document.getElementById('progressBar').style.width = (current / 4 * 100) + '%';
-}
-function nextStep() {
-    document.getElementById('step' + current).classList.remove('active');
-    current++;
-    document.getElementById('step' + current).classList.add('active');
-    updateProgress();
-}
-function prevStep() {
-    document.getElementById('step' + current).classList.remove('active');
-    current--;
-    document.getElementById('step' + current).classList.add('active');
-    updateProgress();
-}
-function selectOption(el, valor, tipo) {
-    data[tipo] = valor;
-    el.classList.add('chosen');
-    setTimeout(nextStep, 280);  
-}
-function enviarWhats() {
-    data.orcamento = document.getElementById('orcamento').value;
-    data.nome      = document.getElementById('nome').value;
-    data.contato   = document.getElementById('contato').value;
-    data.detalhes  = document.getElementById('detalhes').value;
-    const msg = '*Orçamento via Portfólio*\n\nServiço: ' + data.servico + '\nPrazo: ' + data.prazo + '\nOrçamento: ' + (data.orcamento || 'Não informado') + '\nNome: ' + data.nome + '\nContato: ' + data.contato + '\nDetalhes: ' + data.detalhes;
-    window.open('https://api.whatsapp.com/send?phone=5515996916423&text=' + encodeURIComponent(msg), '_blank');
-}
+    /* ───────── relógio (São Paulo) ───────── */
+    (function clock() {
+        const els = $$('[data-clock]');
+        if (!els.length) return;
+        let f;
+        try { f = new Intl.DateTimeFormat('pt-BR', { hour: '2-digit', minute: '2-digit', timeZone: 'America/Sao_Paulo' }); } catch (e) { return; }
+        const tick = () => { const s = f.format(new Date()); els.forEach(el => { el.textContent = s; }); };
+        tick(); setInterval(tick, 30000);
+    })();
+})();
